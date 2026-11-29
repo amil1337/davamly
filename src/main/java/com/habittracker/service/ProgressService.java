@@ -72,7 +72,34 @@ public class ProgressService {
       UUID uid, UUID id, Integer days, LocalDate start, LocalDate end) {
     Habit h = owned(uid, id, false);
     LocalDate[] range = range(h, days, start, end);
+    return heatmap(h, range, counts(id, range));
+  }
+
+  @Transactional(readOnly = true)
+  public HabitHistoryResponse getHistory(UUID uid, UUID id) {
+    Habit h = owned(uid, id, false);
+    return history(h, today(h));
+  }
+
+  public HabitHistoryResponse changeAndGetHistory(
+      UUID uid, UUID id, ProgressUpdateRequest.Action action) {
+    HabitProgress updated = switch (action) {
+      case INCREMENT -> increment(uid, id);
+      case DECREMENT -> decrement(uid, id);
+      case COMPLETE -> setCompletion(uid, id, true);
+      case UNDO -> setCompletion(uid, id, false);
+    };
+    return history(updated.getHabit(), updated.getDate());
+  }
+
+  private HabitHistoryResponse history(Habit h, LocalDate day) {
+    LocalDate[] range = {day.minusDays(365), day};
     Map<LocalDate, Integer> counts = counts(h.getId(), range);
+    return new HabitHistoryResponse(heatmap(h, range, counts), statistics(h, range, counts));
+  }
+
+  private List<HeatmapDayResponse> heatmap(
+      Habit h, LocalDate[] range, Map<LocalDate, Integer> counts) {
     List<HeatmapDayResponse> result = new ArrayList<>();
     for (LocalDate d = range[0]; !d.isAfter(range[1]); d = d.plusDays(1)) {
       int n = counts.getOrDefault(d, 0);
@@ -86,18 +113,25 @@ public class ProgressService {
       UUID uid, UUID id, Integer days, LocalDate start, LocalDate end) {
     Habit h = owned(uid, id, false);
     LocalDate[] range = range(h, days, start, end);
-    Map<LocalDate, Integer> counts = counts(id, range);
+    return statistics(h, range, counts(id, range));
+  }
+
+  private StatisticsResponse statistics(
+      Habit h, LocalDate[] range, Map<LocalDate, Integer> counts) {
+    int target = h.getDailyTarget();
     int best = 0, run = 0, completed = 0;
     for (LocalDate d = range[0]; !d.isAfter(range[1]); d = d.plusDays(1)) {
-      int n = counts.getOrDefault(d, 0);
-      if (n >= h.getDailyTarget()) completed++;
-      run = n > 0 ? run + 1 : 0;
-      best = Math.max(best, run);
+      if (counts.getOrDefault(d, 0) >= target) {
+        completed++;
+        best = Math.max(best, ++run);
+      } else {
+        run = 0;
+      }
     }
     LocalDate d = range[1];
-    if (d.equals(today(h)) && counts.getOrDefault(d, 0) == 0) d = d.minusDays(1);
+    if (d.equals(today(h)) && counts.getOrDefault(d, 0) < target) d = d.minusDays(1);
     int current = 0;
-    while (!d.isBefore(range[0]) && counts.getOrDefault(d, 0) > 0) {
+    while (!d.isBefore(range[0]) && counts.getOrDefault(d, 0) >= target) {
       current++;
       d = d.minusDays(1);
     }

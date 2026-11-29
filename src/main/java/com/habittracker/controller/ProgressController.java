@@ -34,6 +34,17 @@ public class ProgressController {
     return ProgressResponse.from(progress.setCompletion(SessionUser.id(s), id, r.completed()));
   }
 
+  @GetMapping("/{id}/history")
+  public HabitHistoryResponse history(@PathVariable UUID id, HttpSession session) {
+    return progress.getHistory(SessionUser.id(session), id);
+  }
+
+  @PatchMapping("/{id}/progress")
+  public HabitHistoryResponse updateProgress(
+      @PathVariable UUID id, @Valid @RequestBody ProgressUpdateRequest request, HttpSession session) {
+    return progress.changeAndGetHistory(SessionUser.id(session), id, request.action());
+  }
+
   @GetMapping("/{id}/heatmap")
   public List<HeatmapDayResponse> heatmap(
       @PathVariable UUID id,

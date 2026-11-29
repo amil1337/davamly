@@ -272,18 +272,18 @@ textarea:focus-visible {
 
 .brand-mark {
   display: grid;
-  width: 44px;
+  width: clamp(92px, 22vw, 120px);
   height: 44px;
   flex: 0 0 auto;
   place-items: center;
   overflow: hidden;
-  border-radius: 50%;
+  border-radius: 999px;
   background: var(--white);
 }
 
 .brand-mark img {
-  width: 34px;
-  height: 34px;
+  width: calc(100% - 12px);
+  height: auto;
   object-fit: contain;
   object-position: center;
   transform: none;
@@ -1479,6 +1479,10 @@ dialog::backdrop {
   place-items: center;
 }
 
+.startup-status {
+  min-height: 50vh;
+}
+
 .loading-mark {
   width: 58px;
   height: 58px;
@@ -1879,20 +1883,6 @@ h3 {
   height: 44px;
   flex: 0 0 44px;
   padding: 0;
-}
-
-.brand-mark {
-  width: 44px;
-  height: 44px;
-  background: #fff;
-}
-
-.brand-mark img {
-  width: 34px;
-  height: 34px;
-  object-fit: contain;
-  object-position: center;
-  transform: none;
 }
 
 .nav-link {

@@ -66,6 +66,7 @@ abstract class DavamlyApiContract {
     var first = mvc.perform(get("/api/auth/csrf")).andExpect(status().isOk()).andReturn();
     Cookie session = first.getResponse().getCookie("SESSION");
     assertNotNull(session);
+    assertEquals(-1, session.getMaxAge());
     String csrf = body(first).get("token").asText(),
         name = "u" + UUID.randomUUID().toString().replace("-", "");
     mvc.perform(
@@ -90,7 +91,19 @@ abstract class DavamlyApiContract {
     Cookie rotated = loggedIn.getResponse().getCookie("SESSION");
     assertNotNull(rotated);
     assertNotEquals(old, rotated.getValue());
+    assertTrue(rotated.getMaxAge() > 0);
+    assertTrue(rotated.isHttpOnly());
     mvc.perform(get("/api/auth/me").cookie(session)).andExpect(status().isUnauthorized());
+    var reopened = mvc.perform(get("/api/auth/me").cookie(rotated))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andReturn().getResponse().getCookie("SESSION");
+    assertNotNull(reopened);
+    assertEquals(rotated.getValue(), reopened.getValue());
+    assertTrue(reopened.getMaxAge() > 0);
+    assertEquals(Duration.ofDays(90).toSeconds(), jdbc.queryForObject(
+        "select max_inactive_interval from spring_session where session_id = ?", Long.class,
+        new String(Base64.getDecoder().decode(rotated.getValue()), java.nio.charset.StandardCharsets.UTF_8)));
     var tokens = mvc.perform(get("/api/auth/csrf").cookie(rotated))
         .andExpect(header().string("Cache-Control", "no-store")).andReturn();
     String fresh = body(tokens).get("token").asText();
@@ -352,12 +365,13 @@ abstract class DavamlyApiContract {
   }
 
   @Test
-  void dateRangesAndActiveCounterStreak() throws Exception {
+  void dateRangesAndCounterStreakRequireDailyTarget() throws Exception {
     Client c = client("UTC");
     String id = create(c, "counter", 5);
     increment(c, id);
     mvc.perform(get("/api/habits/" + id + "/statistics").cookie(c.session).param("days", "182"))
-        .andExpect(jsonPath("$.currentStreak").value(1))
+        .andExpect(jsonPath("$.currentStreak").value(0))
+        .andExpect(jsonPath("$.longestStreak").value(0))
         .andExpect(jsonPath("$.completedDays").value(0));
     mvc.perform(get("/api/habits/" + id + "/heatmap").cookie(c.session).param("days", "364"))
         .andExpect(jsonPath("$.length()").value(364));
@@ -378,6 +392,40 @@ abstract class DavamlyApiContract {
       params.forEach((k, v) -> req.param(k, v));
       mvc.perform(req).andExpect(status().isBadRequest());
     }
+  }
+
+  @Test
+  void progressUpdateReturnsHeatmapAndStreaksForTheChangedHabit() throws Exception {
+    Client c = client("UTC");
+    String id = create(c, "counter", 2);
+    for (int daysAgo = 1; daysAgo <= 3; daysAgo++) {
+      jdbc.update("insert into habit_progress (id, habit_id, progress_date, count) values (?, ?, ?, ?)",
+          UUID.randomUUID(), UUID.fromString(id), LocalDate.of(2026, 11, 19).minusDays(daysAgo),
+          daysAgo == 2 ? 1 : 2);
+    }
+    var url = "/api/habits/" + id + "/progress";
+    mvc.perform(patch(url).cookie(c.session).header("X-CSRF-TOKEN", c.csrf)
+            .contentType("application/json").content(payload(Map.of("action", "INCREMENT"))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.heatmap.length()").value(366))
+        .andExpect(jsonPath("$.heatmap[365].count").value(1))
+        .andExpect(jsonPath("$.statistics.currentStreak").value(1))
+        .andExpect(jsonPath("$.statistics.longestStreak").value(1))
+        .andExpect(jsonPath("$.statistics.completedDays").value(2));
+    mvc.perform(patch(url).cookie(c.session).header("X-CSRF-TOKEN", c.csrf)
+            .contentType("application/json").content(payload(Map.of("action", "INCREMENT"))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.statistics.currentStreak").value(2))
+        .andExpect(jsonPath("$.statistics.longestStreak").value(2))
+        .andExpect(jsonPath("$.statistics.completedDays").value(3));
+    mvc.perform(patch(url).cookie(c.session).header("X-CSRF-TOKEN", c.csrf)
+            .contentType("application/json").content(payload(Map.of("action", "DECREMENT"))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.statistics.currentStreak").value(1))
+        .andExpect(jsonPath("$.statistics.longestStreak").value(1));
+    mvc.perform(get("/api/habits/" + id + "/history").cookie(c.session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.heatmap[365].count").value(1));
   }
 
   @Test
@@ -466,7 +514,12 @@ abstract class DavamlyApiContract {
     for (String page : List.of("/", "/login", "/signup", "/app", "/profile", "/activity")) {
       mvc.perform(get(page)).andExpect(status().isOk()).andExpect(forwardedUrl("/index.html"));
     }
-    mvc.perform(get("/assets/davamly-logo.png")).andExpect(status().isOk());
+    mvc.perform(get("/assets/davamly-new-logo.png"))
+        .andExpect(status().isOk())
+        .andExpect(content().contentTypeCompatibleWith("image/png"));
+    mvc.perform(get("/assets/davamly-favicon.png"))
+        .andExpect(status().isOk())
+        .andExpect(content().contentTypeCompatibleWith("image/png"));
     mvc.perform(get("/app.js"))
         .andExpect(status().isOk())
         .andExpect(content().string(org.hamcrest.Matchers.containsString("/api/auth/login")));

@@ -5,15 +5,19 @@ const state = {
   csrf: null,
   user: null,
   habits: [],
-  heatmaps: new Map(),
-  statistics: new Map(),
-  heatmapDays: Number(localStorage.getItem("davamly-heatmap-days")) || 84,
+  histories: new Map(),
+  heatmapPreferences: new Map(),
+  progressUpdates: new Map(),
   activityPage: 0,
 };
 
 let cleanupLanding = () => {};
 let activeHeatmapDay = null;
 const PROTECTED_ROUTES = new Set(["/app", "/activity", "/profile"]);
+const HEATMAP_RANGES = [[28, "Last 4 weeks"], [84, "Last 12 weeks"], [182, "Last 26 weeks"]];
+const dateFormatter = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", year: "numeric" });
+const shortDateFormatter = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
+const monthFormatter = new Intl.DateTimeFormat("en", { month: "short" });
 
 class ApiError extends Error {
   constructor(message, status) {
@@ -31,12 +35,9 @@ function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
-function formatDate(value, options) {
+function formatDate(value, formatter = dateFormatter) {
   if (!value) return "";
-  return new Intl.DateTimeFormat(
-    "en",
-    options || { month: "short", day: "numeric", year: "numeric" },
-  ).format(new Date(value + (value.length === 10 ? "T12:00:00" : "")));
+  return formatter.format(new Date(value + (value.length === 10 ? "T12:00:00" : "")));
 }
 
 function relativeTime(value) {
@@ -128,7 +129,7 @@ function navigate(path, replace) {
 function logoMarkup() {
   return [
     '<span class="brand-mark" aria-hidden="true">',
-    '<img src="/assets/davamly-logo.png" alt="" />',
+    '<img src="/assets/davamly-new-logo.png" width="2000" height="549" alt="" fetchpriority="high" />',
     "</span>",
   ].join("");
 }
@@ -363,6 +364,7 @@ function renderAuth(mode) {
   document.title = (signup ? "Sign up" : "Log in") + " — davamly";
   app.innerHTML = [
     '<main id="main-content" class="auth-page">',
+    '<a class="auth-brand" href="/" data-route="/" aria-label="davamly home">', logoMarkup(), "</a>",
     '<section class="auth-card"><div class="auth-form-wrap">',
     "<h1>", signup ? "Sign Up" : "Log In", "</h1>",
     '<form id="auth-form" class="form-grid" novalidate>',
@@ -449,7 +451,7 @@ function bindAuth(mode) {
         method: "POST",
         body: { username, password },
       });
-      await ensureCsrf(true);
+      state.csrf = null;
       navigate("/app", true);
     } catch (failure) {
       error.textContent = failure.message;
@@ -459,7 +461,7 @@ function bindAuth(mode) {
   });
 }
 
-async function renderDashboard(preserveContent = false) {
+async function renderDashboard(preserveContent = false, changedHabitId = null) {
   document.title = "Home — davamly";
   if (!preserveContent || !document.querySelector("[data-habit-list]")) app.innerHTML = [
     appHeader("/app"),
@@ -467,26 +469,33 @@ async function renderDashboard(preserveContent = false) {
     '<div class="loading-view" style="min-height: 50vh"><span class="loading-mark"></span></div>',
     "</div></main>",
   ].join("");
+  const page = app.querySelector(".app-page");
+  const userId = state.user.id;
   try {
-    state.habits = await api("/api/habits");
-    await Promise.all(
-      state.habits.map(async (habit) => {
-        const [heatmap, statistics] = await Promise.all([
-          api("/api/habits/" + habit.id + "/heatmap?days=" + state.heatmapDays),
-          api("/api/habits/" + habit.id + "/statistics?days=366"),
-        ]);
-        state.heatmaps.set(habit.id, heatmap);
-        state.statistics.set(habit.id, statistics);
+    const habits = await api("/api/habits");
+    const histories = await Promise.all(
+      habits.map(async (habit) => {
+        const history = state.histories.get(habit.id);
+        if (preserveContent && habit.id !== changedHabitId && history) return [habit.id, null];
+        return [habit.id, await fetchHabitHistory(habit.id)];
       }),
     );
+    if (!page.isConnected || state.user?.id !== userId) return;
+    state.habits = habits;
+    state.histories = new Map(histories.map(([id, history]) => [id, history || state.histories.get(id)]));
     drawDashboard();
   } catch (failure) {
+    if (!page.isConnected) return;
     if (preserveContent && failure.status !== 401) {
       showToast(failure.message, "error");
       return;
     }
     handlePageFailure(failure);
   }
+}
+
+function fetchHabitHistory(id) {
+  return api("/api/habits/" + id + "/history");
 }
 
 function drawDashboard() {
@@ -516,33 +525,36 @@ function drawDashboard() {
 
 function habitCardMarkup(habit, options = {}) {
   const demo = options.demo === true;
-  const heatmap = options.heatmap || state.heatmaps.get(habit.id) || [];
-  const statistics = options.statistics || state.statistics.get(habit.id) || {
+  const history = state.histories.get(habit.id);
+  const fullHeatmap = options.heatmap || history?.heatmap || [];
+  const heatmap = demo ? fullHeatmap : fullHeatmap.slice(-selectedHeatmapDays(habit));
+  const statistics = options.statistics || history?.statistics || {
     currentStreak: 0,
     longestStreak: 0,
     completedDays: 0,
   };
-  const start = heatmap.length ? formatDate(heatmap[0].date, { month: "short", day: "numeric" }) : "";
-  const end = heatmap.length ? formatDate(heatmap[heatmap.length - 1].date, { month: "short", day: "numeric", year: "numeric" }) : "";
-  const now = options.today || new Date();
+  const lastDay = fullHeatmap.at(-1);
+  const now = options.today || (lastDay ? new Date(lastDay.date + "T12:00:00") : new Date());
   const currentIsoDay = now.getDay() === 0 ? 7 : now.getDay();
   const weekStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - currentIsoDay + 1);
   const weeklyGoal = 7;
-  const weeklyDone = heatmap.filter((day) => {
+  const weeklyDone = fullHeatmap.slice(-7).filter((day) => {
     const date = new Date(day.date + "T12:00:00");
     return date >= weekStart && day.count >= habit.target;
   }).length;
   const quantity = habit.kind === "counter";
-  const progressCount = quantity ? (habit.todayCount || 0) : weeklyDone;
+  const todayCount = lastDay?.count ?? habit.todayCount ?? 0;
+  const progressCount = quantity ? todayCount : weeklyDone;
   const progressTarget = quantity ? habit.target : weeklyGoal;
   const percentage = Math.min(100, Math.round((progressCount / progressTarget) * 100));
-  const completionAction = habit.completed ? "Undo today" : "Complete today";
+  const completed = todayCount >= habit.target;
+  const completionAction = completed ? "Undo today" : "Complete today";
   return [
     '<article class="habit-card', demo ? " demo-habit-card" : "", '" ',
     demo ? 'data-demo-card' : 'data-habit-id="' + escapeHtml(habit.id) + '"',
     ' style="--habit-color:#FF3434;--progress:', percentage, '">',
-    '<div class="reference-habit-main"><div class="habit-title-row"><div><h2>', escapeHtml(habit.name), "</h2><p>",
-    start, " – ", end, "</p></div></div>",
+    '<div class="reference-habit-main"><div class="habit-title-row"><div><h2>', escapeHtml(habit.name),
+    '</h2><p data-heatmap-range-label>', heatmapRangeLabel(heatmap), "</p></div></div>",
     heatmapCalendarMarkup(heatmap, habit),
     '<div class="habit-stat-row">',
     habitStat(statistics.longestStreak, "Longest streak"),
@@ -558,7 +570,7 @@ function habitCardMarkup(habit, options = {}) {
     '<div class="reference-actions">',
     habit.kind === "completion"
       ? '<button class="btn btn-secondary" type="button" ' +
-        (demo ? 'data-demo-complete aria-pressed="' + habit.completed + '"' : 'data-completion="' + (!habit.completed) + '"') + ">" +
+        (demo ? 'data-demo-complete aria-pressed="' + completed + '"' : 'data-completion="' + (!completed) + '"') + ">" +
         completionAction + " " + iconMarkup("check") + "</button>"
       : '<div class="counter-actions"><button class="btn btn-secondary" type="button" data-decrement aria-label="Decrease progress">−</button>' +
         '<button class="btn btn-secondary" type="button" data-increment aria-label="Increase progress">+</button></div>',
@@ -566,6 +578,13 @@ function habitCardMarkup(habit, options = {}) {
     '<button class="btn btn-secondary" type="button" ', demo ? 'data-route="/signup"' : 'data-habit-settings', '>Habit settings ', iconMarkup("settings"), "</button>",
     "</div></div></article>",
   ].join("");
+}
+
+function heatmapRangeLabel(heatmap) {
+  if (!heatmap.length) return "";
+  const start = formatDate(heatmap[0].date, shortDateFormatter);
+  const end = formatDate(heatmap.at(-1).date);
+  return start + " – " + end;
 }
 
 function heatmapCalendarMarkup(days, habit) {
@@ -583,7 +602,7 @@ function heatmapCalendarMarkup(days, habit) {
     const monthKey = date.getFullYear() + "-" + date.getMonth();
     if (!seenMonths.has(monthKey) && (index === 0 || date.getDate() <= 7)) {
       seenMonths.add(monthKey);
-      const label = new Intl.DateTimeFormat("en", { month: "short" }).format(date);
+      const label = monthFormatter.format(date);
       monthLabels.set(column, monthLabels.has(column) ? monthLabels.get(column) + " / " + label : label);
     }
     return heatmapDayMarkup(day, habit, column, row);
@@ -601,12 +620,13 @@ function heatmapCalendarMarkup(days, habit) {
 
 function heatmapDayMarkup(day, habit, column, row) {
   const level = day.count > 0 ? 0.15 + 0.85 * Math.min(1, day.count / habit.target) : 0;
+  const date = formatDate(day.date);
   return [
     '<span class="heatmap-day', day.count > 0 ? " active" : "", '" style="--level:', level,
     column ? ";grid-column:" + column : "", row ? ";grid-row:" + row : "",
     '" data-date="', escapeHtml(day.date),
-    '" data-tip="', escapeHtml(formatDate(day.date) + ": " + day.count + "/" + habit.target),
-    '" aria-label="', escapeHtml(formatDate(day.date) + ", " + day.count + " of " + habit.target), '"></span>',
+    '" data-tip="', escapeHtml(date + ": " + day.count + "/" + habit.target),
+    '" aria-label="', escapeHtml(date + ", " + day.count + " of " + habit.target), '"></span>',
   ].join("");
 }
 
@@ -655,72 +675,132 @@ function bindDashboard() {
   document.querySelector("[data-add-habit]").addEventListener("click", () => openHabitDialog(null));
   document.querySelectorAll("[data-habit-id]").forEach((card) => {
     const habit = state.habits.find((item) => item.id === card.dataset.habitId);
-    const settings = card.querySelector("[data-habit-settings]");
-    settings.addEventListener("click", () => openHabitDialog(habit));
-    const dateRange = card.querySelector("[data-date-range]");
-    dateRange.addEventListener("click", (event) => {
-      event.stopPropagation();
-      openDateRangePopover(dateRange);
-    });
-    const completion = card.querySelector("[data-completion]");
-    if (completion) {
-      completion.addEventListener("click", () =>
-        updateProgress(habit, "/completion", "PUT", { completed: completion.dataset.completion === "true" }),
-      );
-    }
-    const increment = card.querySelector("[data-increment]");
-    if (increment) increment.addEventListener("click", () => updateProgress(habit, "/increment", "POST"));
-    const decrement = card.querySelector("[data-decrement]");
-    if (decrement) decrement.addEventListener("click", () => updateProgress(habit, "/decrement", "POST"));
+    bindHabitCard(card, habit);
   });
 }
 
-function openDateRangePopover(button) {
+function bindHabitCard(card, habit) {
+  card.querySelector("[data-habit-settings]").addEventListener("click", () => openHabitDialog(habit));
+  const dateRange = card.querySelector("[data-date-range]");
+  dateRange.addEventListener("click", () => openDateRangePopover(dateRange, card, habit));
+  const completion = card.querySelector("[data-completion]");
+  completion?.addEventListener("click", () =>
+    updateProgress(
+      card, habit, "[data-completion]", completion.dataset.completion === "true" ? "COMPLETE" : "UNDO",
+    ),
+  );
+  card.querySelector("[data-increment]")?.addEventListener("click", () =>
+    updateProgress(card, habit, "[data-increment]", "INCREMENT"),
+  );
+  card.querySelector("[data-decrement]")?.addEventListener("click", () =>
+    updateProgress(card, habit, "[data-decrement]", "DECREMENT"),
+  );
+  setProgressPending(card, state.progressUpdates.has(habit.id));
+}
+
+function heatmapPreferenceKey(habit) {
+  return "davamly-heatmap-days:" + state.user.id + ":" + habit.id;
+}
+
+function selectedHeatmapDays(habit) {
+  const key = heatmapPreferenceKey(habit);
+  if (state.heatmapPreferences.has(key)) return state.heatmapPreferences.get(key);
+  try {
+    const saved = Number(localStorage.getItem(key) ?? localStorage.getItem("davamly-heatmap-days"));
+    if (HEATMAP_RANGES.some(([days]) => days === saved)) return saved;
+  } catch {
+    // The dashboard still works when browser storage is unavailable.
+  }
+  return 84;
+}
+
+function openDateRangePopover(button, card, habit) {
   document.querySelectorAll("[data-date-popover]").forEach((item) => item.remove());
+  const currentDays = selectedHeatmapDays(habit);
   const popover = document.createElement("div");
   popover.className = "date-popover";
   popover.dataset.datePopover = "";
   popover.setAttribute("role", "menu");
   popover.innerHTML = [
     '<p>Show activity from</p>',
-    [
-      [28, "Last 4 weeks"],
-      [84, "Last 12 weeks"],
-      [182, "Last 26 weeks"],
-    ].map(([days, label]) =>
+    HEATMAP_RANGES.map(([days, label]) =>
       '<button type="button" role="menuitem" data-range-days="' + days + '" class="' +
-      (state.heatmapDays === days ? "active" : "") + '">' + label + "</button>",
+      (currentDays === days ? "active" : "") + '">' + label + "</button>",
     ).join(""),
   ].join("");
   button.closest(".reference-progress-panel").appendChild(popover);
   popover.querySelectorAll("[data-range-days]").forEach((option) => {
     option.addEventListener("click", () => {
-      state.heatmapDays = Number(option.dataset.rangeDays);
-      localStorage.setItem("davamly-heatmap-days", String(state.heatmapDays));
+      const days = Number(option.dataset.rangeDays);
+      const key = heatmapPreferenceKey(habit);
+      state.heatmapPreferences.set(key, days);
+      try {
+        localStorage.setItem(key, String(days));
+      } catch {
+        // The preference remains available on the current page.
+      }
       popover.remove();
-      renderDashboard(true);
+      const heatmap = state.histories.get(habit.id).heatmap.slice(-days);
+      hideHeatmapTooltip();
+      card.querySelector("[data-heatmap-range-label]").textContent = heatmapRangeLabel(heatmap);
+      card.querySelector(".reference-calendar").outerHTML = heatmapCalendarMarkup(heatmap, habit);
+      button.focus();
     });
   });
-  const close = (event) => {
-    if (!popover.contains(event.target) && event.target !== button) {
-      popover.remove();
-      document.removeEventListener("click", close);
-    }
-  };
-  window.setTimeout(() => document.addEventListener("click", close), 0);
 }
 
-async function updateProgress(habit, suffix, method, body) {
-  try {
-    await api("/api/habits/" + habit.id + suffix, { method, body });
-    await renderDashboard(true);
-  } catch (failure) {
-    showToast(failure.message, "error");
+function setProgressPending(card, pending) {
+  card.querySelectorAll("[data-completion], [data-habit-settings]").forEach((button) => {
+    button.disabled = pending;
+  });
+  card.setAttribute("aria-busy", String(pending));
+}
+
+async function updateProgress(card, habit, control, action) {
+  const previous = state.progressUpdates.get(habit.id);
+  if (previous && habit.kind === "completion") return;
+  const userId = state.user.id;
+  const cardSelector = '[data-habit-id="' + CSS.escape(habit.id) + '"]';
+  const restoreFocus = card.querySelector(control) === document.activeElement;
+  const request = (previous || Promise.resolve()).then(async () => {
+    if (state.user?.id !== userId) return;
+    try {
+      const history = await api("/api/habits/" + habit.id + "/progress", {
+        method: "PATCH",
+        body: { action },
+      });
+      if (state.user?.id !== userId) return;
+      const currentCard = app.querySelector(cardSelector);
+      if (!currentCard) return;
+      const currentHabit = state.habits.find((item) => item.id === habit.id);
+      const focusedControl = currentCard.querySelector(control) === document.activeElement;
+      state.histories.set(habit.id, history);
+      hideHeatmapTooltip();
+      currentCard.outerHTML = habitCardMarkup(currentHabit);
+      const replacement = app.querySelector(cardSelector);
+      bindHabitCard(replacement, currentHabit);
+      if (focusedControl) replacement.querySelector(control).focus({ preventScroll: true });
+    } catch (failure) {
+      if (failure.status === 401) handlePageFailure(failure);
+      else showToast(failure.message, "error");
+    }
+  });
+  state.progressUpdates.set(habit.id, request);
+  setProgressPending(card, true);
+  await request;
+  if (state.progressUpdates.get(habit.id) !== request) return;
+  state.progressUpdates.delete(habit.id);
+  const currentCard = app.querySelector(cardSelector);
+  if (!currentCard) return;
+  setProgressPending(currentCard, false);
+  if (restoreFocus && document.activeElement === document.body) {
+    currentCard.querySelector(control).focus({ preventScroll: true });
   }
 }
 
 function openHabitDialog(habit) {
   const editing = Boolean(habit);
+  const page = app.querySelector(".app-page");
   const dialog = document.createElement("dialog");
   dialog.innerHTML = [
     '<div class="dialog-inner"><div class="dialog-header"><div><h2>',
@@ -796,7 +876,7 @@ function openHabitDialog(habit) {
       });
       close();
       showToast(editing ? "Habit updated." : "Habit created.");
-      await renderDashboard(true);
+      if (page.isConnected) await renderDashboard(true, habit?.id);
     } catch (failure) {
       error.textContent = failure.message;
     } finally {
@@ -813,7 +893,7 @@ function openHabitDialog(habit) {
         await api("/api/habits/" + habit.id, { method: "DELETE" });
         close();
         showToast("Habit deleted.");
-        await renderDashboard(true);
+        if (page.isConnected) await renderDashboard(true);
       } catch (failure) {
         dialog.querySelector("#habit-error").textContent = failure.message;
         deleteButton.disabled = false;
@@ -1061,9 +1141,18 @@ function handlePageFailure(failure) {
 
 async function logout() {
   try {
-    await api("/api/auth/logout", { method: "POST" });
-  } catch {
-    // A local logout still clears the UI when the session already expired.
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } catch (failure) {
+      if (failure.status !== 403) throw failure;
+      await ensureCsrf(true);
+      await api("/api/auth/logout", { method: "POST" });
+    }
+  } catch (failure) {
+    if (failure.status !== 401) {
+      showToast(failure.message, "error");
+      return;
+    }
   }
   state.user = null;
   state.csrf = null;
@@ -1082,7 +1171,7 @@ async function renderRoute() {
     navigate("/login", true);
     return;
   }
-  if ((path === "/login" || path === "/signup") && state.user) {
+  if ((path === "/" || path === "/login" || path === "/signup") && state.user) {
     navigate("/app", true);
     return;
   }
@@ -1095,6 +1184,9 @@ async function renderRoute() {
 }
 
 document.addEventListener("click", (event) => {
+  if (!event.target.closest("[data-date-popover], [data-date-range]")) {
+    document.querySelector("[data-date-popover]")?.remove();
+  }
   const menuButton = event.target.closest("[data-mobile-menu]");
   if (menuButton) {
     const open = menuButton.closest(".nav-shell").classList.toggle("menu-open");
@@ -1155,15 +1247,17 @@ document.addEventListener("keydown", (event) => {
 });
 
 async function bootstrap() {
-  app.innerHTML = '<div class="loading-view"><span class="loading-mark" aria-label="Loading"></span></div>';
+  const status = document.getElementById("startup-status");
+  status.innerHTML = '<span class="loading-mark" role="status" aria-label="Loading"></span>';
   try {
-    await ensureCsrf(false);
-    const response = await fetch("/api/auth/me", {
-      credentials: "same-origin",
-      cache: "no-store",
-    });
-    if (response.ok) state.user = await response.json();
-  } catch {
+    state.user = await api("/api/auth/me");
+  } catch (failure) {
+    if (failure.status !== 401) {
+      status.innerHTML = '<div class="empty-state"><div><h2>We couldn’t connect.</h2>' +
+        '<button class="btn btn-primary" type="button" data-retry>Try again</button></div></div>';
+      status.querySelector("[data-retry]").addEventListener("click", bootstrap);
+      return;
+    }
     state.user = null;
   }
   await renderRoute();
