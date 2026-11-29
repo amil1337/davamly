@@ -98,14 +98,21 @@ def smoke(url, loopback_http):
         habits, _ = client.request("GET", "/api/habits", 200)
         check(any(item["id"] == habit["id"] for item in habits), "Habit missing from list")
         client.request("PUT", path, 200, {"name": "Smoke updated"})
-        for method, count in (("increment", 1), ("increment", 2), ("decrement", 1)):
-            result, _ = client.request("POST", path + "/" + method, 200)
+        for count in (1, 2):
+            result, _ = client.request("POST", path + "/increment", 200)
             check(result["count"] == count, "Unexpected progress")
+        statistics, _ = client.request("GET", path + "/statistics?days=1", 200)
+        check(statistics == {"currentStreak": 1, "longestStreak": 1, "completedDays": 1},
+              "Reaching the daily goal did not count as a streak day")
+        history, _ = client.request("PATCH", path + "/progress", 200, {"action": "DECREMENT"})
+        check(history["heatmap"][-1]["count"] == 1, "Unexpected progress after decrementing")
         heatmap, _ = client.request("GET", path + "/heatmap?days=1", 200)
         statistics, _ = client.request("GET", path + "/statistics?days=1", 200)
         activity, _ = client.request("GET", "/api/activity?page=0&size=2", 200)
-        check(heatmap[0]["count"] == 1 and statistics["currentStreak"] == 1,
-              "Heatmap or statistics disagree with recorded progress")
+        check(heatmap[0]["count"] == 1, "Heatmap disagrees with recorded progress")
+        check(statistics == {"currentStreak": 0, "longestStreak": 0, "completedDays": 0}
+              and history["statistics"] == statistics,
+              "Partial progress counted as a streak day")
         check(activity["totalElements"] == 3 and activity["hasNext"], "Activity page is incomplete")
         client.request("DELETE", path, 204)
         habits, _ = client.request("GET", "/api/habits", 200)

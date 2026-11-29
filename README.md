@@ -113,7 +113,7 @@ Use a cookie jar. Fetch `/api/auth/csrf` before writes and send its token in the
 | `POST /api/habits/{id}/increment` and `/decrement` | Adjust today's count → `{ date, count, dailyTarget }`. Each request applies one adjustment within the count limits. |
 | `PUT /api/habits/{id}/completion` | `{ "completed": true }` sets today's state. Repeating the same value creates no extra activity. |
 | `GET /api/habits/{id}/heatmap` | Returns daily `{ date, count, percentage }` values. |
-| `GET /api/habits/{id}/statistics` | Returns `{ currentStreak, longestStreak, completedDays }`. Any activity extends the streak. Reaching the target counts as a completed day. |
+| `GET /api/habits/{id}/statistics` | Returns `{ currentStreak, longestStreak, completedDays }`. A day contributes to a streak and the completion total when it meets the daily target. |
 | `GET /api/activity?page=0&size=30` | Newest first. Returns `{ items, page, size, totalElements, hasNext }`. Page size is 1–100. |
 
 Heatmap and statistics accept `days=1` through `366` or both `start` and `end` as ISO dates. Ranges are inclusive, default to 182 days, and cannot end after today in the user's timezone. Invalid input returns `400`. Missing authentication returns `401`, missing or invalid CSRF returns `403`, and another user's habit returns `404`. Rate limits return `429`. JSON problem responses include a numeric `status` and a `detail` message.
