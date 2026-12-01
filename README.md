@@ -52,9 +52,9 @@ python scripts/smoke.py http://127.0.0.1:8080 --loopback-http
 | Variable | Purpose |
 | --- | --- |
 | `SPRING_PROFILES_ACTIVE` | Set to `production` for hosting. The image sets it by default. |
-| `PORT` | HTTP port. Defaults to `8080`. The Render Blueprint sets `10000`. |
+| `PORT` | HTTP port supplied by Heroku. Defaults to `8080` locally. |
 | `DATABASE_URL` | Managed Heroku Postgres connection variable. When set in production, the app derives PostgreSQL JDBC settings, passes credentials separately and requires TLS. |
-| `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Required when production uses individual database variables, as on Render. |
+| `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Required when production connects to PostgreSQL through individual database settings. |
 | `DB_PORT` | Production PostgreSQL port. Defaults to `5432`. |
 | `DB_URL`, `DB_USER`, `DB_PASSWORD` | An explicit JDBC URL and separate credentials. Production accepts PostgreSQL only, defaults to requiring TLS, and preserves stronger certificate verification settings. Local development also accepts H2. |
 | `DB_POOL_MAX_SIZE`, `DB_POOL_MIN_IDLE` | Hikari pool limits. Defaults are `5` and `0`. Connection acquisition times out after 10 seconds. Production sets a 5-second driver connect timeout and a 30-second socket timeout. |
@@ -71,7 +71,7 @@ Flyway applies V1 (application tables), V2 (JDBC sessions), V3 (habit color and 
 
 `GET /api/health` checks that the HTTP application is alive. `GET /api/ready` checks a live database query and returns `503` when the database is unavailable. Account deletion removes the account's habits, progress, activity and sessions. Individual habit deletion removes its progress and preserves activity snapshots.
 
-### Heroku
+## Deploy to Heroku
 
 1. Use the existing Heroku app. Verify its PostgreSQL configuration and Flyway history before releasing. The app can reuse external PostgreSQL configured through `DB_URL`, `DB_USER` and `DB_PASSWORD`, or use a managed `DATABASE_URL` attachment. Back up existing PostgreSQL data before the first upgrade.
 2. Open the app's Deploy tab. With GitHub deployment enabled, select `amil1337/davamly` and manually deploy the reviewed branch. The `Procfile` selects the production profile. Heroku supplies `PORT`, Java 21 is selected in `system.properties`, and the application uses the existing database environment variables.
@@ -80,20 +80,9 @@ Flyway applies V1 (application tables), V2 (JDBC sessions), V3 (habit color and 
 
 [Heroku GitHub deploys](https://devcenter.heroku.com/articles/github-integration) · [Heroku PostgreSQL connection guide](https://devcenter.heroku.com/articles/connecting-heroku-postgres)
 
-### Render
-
-1. Connect the existing GitHub repository to Render. Create a Blueprint using the reviewed deployment branch. Before applying it, verify the Frankfurt region, web and PostgreSQL plans, and billing in Render. The configured durable plans are paid.
-2. Apply `render.yaml`. The web service and managed PostgreSQL are in the same region. The database allows internal connections only. The Blueprint injects individual database properties, allowing the app to construct the PostgreSQL JDBC address without embedding credentials.
-3. Check the service Events and Logs for successful startup and Flyway migration messages. Check `/api/health` and `/api/ready` over HTTPS.
-4. Run `python scripts/smoke.py https://<render-service-host>`. The script registers a unique account and removes it at the end.
-
-After the PR is merged, change the Blueprint and service to track `main` in Render. For an application rollback, select the last healthy deployment from the service's Events page and confirm health and readiness. V3 and V4 are additive and can remain in place when rolling back the application. Restore from a verified backup only if recovery requires it.
-
-[Blueprint reference](https://render.com/docs/blueprint-spec) · [Compute plans](https://render.com/docs/compute-plans) · [Deploys and rollbacks](https://render.com/docs/deploys)
-
 ## API
 
-Use a cookie jar. Fetch `/api/auth/csrf` before writes and send its token in the named header. Fetch again after successful login, which rotates both the session ID and the token. `request.http` contains a sample sequence for an HTTP client.
+Use a cookie jar. Fetch `/api/auth/csrf` before writes and send its token in the named header. Fetch again after successful login, which rotates both the session ID and the token. [request.http](request.http) shows how to sign in, create a counter, and update it using the same endpoint as the web app.
 
 | Method and path | Behavior |
 | --- | --- |
@@ -108,8 +97,10 @@ Use a cookie jar. Fetch `/api/auth/csrf` before writes and send its token in the
 | `DELETE /api/users/me` | Requires the current password, then deletes the account and revokes sessions → `204`. |
 | `GET /api/habits` | Returns the user's habits and today's counts in the profile timezone. |
 | `POST /api/habits` | `{ "name": "Drink water", "kind": "counter", "target": 5, "unit": "glasses" }` → `201` with the habit. `kind` can be `counter` or `completion`. |
-| `PUT /api/habits/{id}` | Updates the habit and returns `{ id, name, description, kind, target, unit, todayCount, percentage, completed }`. |
+| `PUT /api/habits/{id}` | Updates the habit and returns a [HabitResponse](src/main/java/com/habittracker/dto/HabitResponse.java), including `color`, `defaultHabit`, `trackingDays`, `weeklyGoal`, and today's progress. |
 | `DELETE /api/habits/{id}` | Removes the habit and its progress → `204`. |
+| `GET /api/habits/{id}/history` | Returns `{ heatmap, statistics }` for 366 days ending today in the user's timezone. |
+| `PATCH /api/habits/{id}/progress` | Takes an `action` field. Use `INCREMENT` or `DECREMENT` for counters and `COMPLETE` or `UNDO` for completion habits. Returns the updated `{ heatmap, statistics }` for the same 366-day window. The web app uses this endpoint. |
 | `POST /api/habits/{id}/increment` and `/decrement` | Adjust today's count → `{ date, count, dailyTarget }`. Each request applies one adjustment within the count limits. |
 | `PUT /api/habits/{id}/completion` | `{ "completed": true }` sets today's state. Repeating the same value creates no extra activity. |
 | `GET /api/habits/{id}/heatmap` | Returns daily `{ date, count, percentage }` values. |

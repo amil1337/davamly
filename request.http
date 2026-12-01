@@ -34,13 +34,22 @@ X-CSRF-TOKEN: {{csrf}}
 
 > {% client.global.set("habitId", response.body.id); %}
 
-### Increment (can exceed target)
-POST http://localhost:8080/api/habits/{{habitId}}/increment
+### Increment a counter (can exceed its daily target)
+PATCH http://localhost:8080/api/habits/{{habitId}}/progress
+Content-Type: application/json
 X-CSRF-TOKEN: {{csrf}}
 
-### Decrement
-POST http://localhost:8080/api/habits/{{habitId}}/decrement
+{"action":"INCREMENT"}
+
+### Decrement a counter
+PATCH http://localhost:8080/api/habits/{{habitId}}/progress
+Content-Type: application/json
 X-CSRF-TOKEN: {{csrf}}
+
+{"action":"DECREMENT"}
+
+### Habit history used by the web app
+GET http://localhost:8080/api/habits/{{habitId}}/history
 
 ### Last 26 weeks
 GET http://localhost:8080/api/habits/{{habitId}}/heatmap?days=182
